@@ -8,7 +8,7 @@ It provides GPU buffer management, kernel execution, async command submission, a
 
 ## Current implementation status
 
-> **Note:** The current release (v0.5.0) includes a compiled Rust NIF with CPU-side kernel implementations. The architecture is designed to swap in GPU dispatch without changing the public Elixir API.
+> **Note:** The current release (v0.8.0) includes a compiled Rust NIF with CPU fallback kernel implementations and CubeCL 0.11.3 backend wiring. CPU is the default runtime; GPU backends (`wgpu`, `cuda`, `metal`, `rocm`) can be selected when compiled/enabled.
 
 - **NIF-backed kernels:** buffer operations, compute kernels, filters, audio/video operations, and pipelines execute via the compiled Rust NIF.
 - **Rust NIF-backed resource management:** buffers and other opaque resources are represented as Rustler resource references with automatic GC-based cleanup.
@@ -37,10 +37,6 @@ It provides GPU buffer management, kernel execution, async command submission, a
 │           C FFI (ex_cubecl.h)                │
 │  - Mobile platform interface                 │
 │  - iOS / Android interop                     │
-├─────────────────────────────────────────────┤
-│           C FFI (ex_cubecl.h)                │
-│  - Mobile platform interface                 │
-│  - iOS / Android interop                     │
 └─────────────────────────────────────────────┘
 ```
 
@@ -51,7 +47,7 @@ Add `ex_cubecl` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:ex_cubecl, "~> 0.5"}
+    {:ex_cubecl, "~> 0.8"}
   ]
 end
 ```
@@ -61,7 +57,10 @@ end
 ```elixir
 # Check device
 {:ok, info} = ExCubecl.device_info()
-# %{device_name: "CubeCL GPU (CPU fallback — v0.5.0)", ...}
+# %{device_name: "CubeCL CPU fallback (default)", runtime: "cpu", ...}
+
+# Optional: select a compiled backend
+# {:ok, "wgpu"} = ExCubecl.select_runtime(:wgpu)
 
 # Create GPU buffers (returns resource references, not integer IDs)
 a = ExCubecl.buffer!([1.0, 2.0, 3.0], [3], :f32)

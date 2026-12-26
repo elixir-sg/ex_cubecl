@@ -8,7 +8,7 @@ defmodule ExCubeclTest do
     end
 
     test "version matches mix.exs" do
-      assert ExCubecl.version() == "0.7.0"
+      assert ExCubecl.version() == Mix.Project.config()[:version]
     end
   end
 
@@ -26,9 +26,11 @@ defmodule ExCubeclTest do
       assert Map.has_key?(info, :compute_units)
     end
 
-    test "device_type is gpu" do
+    test "device_type reflects active runtime (cpu default)" do
       {:ok, info} = ExCubecl.device_info()
-      assert info[:device_type] == "gpu"
+      assert info[:device_type] in ["cpu", "gpu"]
+      # default runtime is cpu
+      assert info[:device_type] == "cpu"
     end
 
     test "total_memory is a positive integer" do
@@ -483,22 +485,20 @@ defmodule ExCubeclTest do
   end
 
   describe "dtype edge cases" do
-    test "unsupported dtype raises ArgumentError" do
-      assert_raise ArgumentError, fn ->
-        ExCubecl.buffer([1.0], [1], :f16)
-      end
+    test "unsupported dtype returns error" do
+      assert {:error, reason} = ExCubecl.buffer([1.0], [1], :f16)
+      assert reason =~ "unsupported dtype"
     end
 
     test "unsupported dtype raises for buffer! too" do
-      assert_raise ArgumentError, fn ->
+      assert_raise RuntimeError, ~r/unsupported dtype/, fn ->
         ExCubecl.buffer!([1.0], [1], :f16)
       end
     end
 
-    test "string dtype raises ArgumentError" do
-      assert_raise ArgumentError, fn ->
-        ExCubecl.buffer([1.0], [1], :invalid)
-      end
+    test "invalid dtype returns error" do
+      assert {:error, reason} = ExCubecl.buffer([1.0], [1], :invalid)
+      assert reason =~ "unsupported dtype"
     end
   end
 

@@ -215,13 +215,13 @@ defmodule ExCubecl.Audio do
   defp convert_samples(samples, 6, 2) do
     samples
     |> Enum.chunk_every(6, 6, :discard)
-    |> Enum.map(fn [left, right | _] -> (left + right) / 2.0 end)
+    |> Enum.flat_map(fn [left, right, _c, _lfe, _ls, _rs] -> [left, right] end)
   end
 
   defp convert_samples(samples, 8, 2) do
     samples
     |> Enum.chunk_every(8, 8, :discard)
-    |> Enum.map(fn [left, right | _] -> (left + right) / 2.0 end)
+    |> Enum.flat_map(fn [left, right, _c, _lfe, _ls, _rs, _bl, _br] -> [left, right] end)
   end
 
   defp convert_samples(samples, 6, 8) do

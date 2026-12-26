@@ -64,7 +64,11 @@ pub unsafe extern "C" fn ex_cubecl_device_info(buf: *mut c_char, len: usize) -> 
     if buf.is_null() || len == 0 {
         return 0;
     }
-    let info = "CubeCL GPU (CPU fallback — v0.5.0)";
+    let active = crate::runtime::active_runtime();
+    let info = match active {
+        crate::runtime::RuntimeKind::Cpu => "CubeCL CPU fallback (default)".to_string(),
+        _ => format!("CubeCL {} backend", active.as_str()),
+    };
     let bytes = info.as_bytes();
     let copy_len = bytes.len().min(len - 1);
     std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, copy_len);
@@ -132,20 +136,17 @@ pub unsafe extern "C" fn ex_cubecl_buffer_new(
 
     let data_slice = std::slice::from_raw_parts(data, total_bytes);
 
-    let buffer = Buffer {
-        data: parking_lot::Mutex::new(data_slice.to_vec()),
-        shape: shape_slice.to_vec(),
-        dtype: crate::DType::from_str(match dtype {
-            0 => "f32",
-            1 => "f64",
-            2 => "s32",
-            3 => "s64",
-            4 => "u32",
-            5 => "u8",
-            _ => "f32",
-        })
-        .unwrap_or(crate::DType::F32),
-    };
+    let dtype = crate::DType::from_str(match dtype {
+        0 => "f32",
+        1 => "f64",
+        2 => "s32",
+        3 => "s64",
+        4 => "u32",
+        5 => "u8",
+        _ => "f32",
+    })
+    .unwrap_or(crate::DType::F32);
+    let buffer = Buffer::new_cpu(data_slice.to_vec(), shape_slice.to_vec(), dtype);
 
     let handle = alloc_c_handle();
     C_BUFFERS.insert(handle, buffer);
@@ -165,7 +166,7 @@ pub unsafe extern "C" fn ex_cubecl_buffer_read(handle: usize, out: *mut u8, len:
     }
     match C_BUFFERS.get(&handle) {
         Some(buf) => {
-            let data = buf.data.lock();
+            let data = buf.data();
             let copy_len = data.len().min(len);
             std::ptr::copy_nonoverlapping(data.as_ptr(), out, copy_len);
             0
@@ -181,7 +182,7 @@ pub unsafe extern "C" fn ex_cubecl_buffer_read(handle: usize, out: *mut u8, len:
 #[no_mangle]
 pub extern "C" fn ex_cubecl_buffer_size(handle: usize) -> usize {
     match C_BUFFERS.get(&handle) {
-        Some(buf) => buf.data.lock().len(),
+        Some(buf) => buf.data().len(),
         None => 0,
     }
 }
@@ -329,7 +330,7 @@ pub unsafe extern "C" fn ex_cubecl_kernel_run(
 
     let input_data: Vec<Vec<u8>> = input_handles
         .iter()
-        .map(|&h| C_BUFFERS.get(&h).unwrap().data.lock().clone())
+        .map(|&h| C_BUFFERS.get(&h).unwrap().data().clone())
         .collect();
 
     let result = match name_str.as_str() {
@@ -414,7 +415,7 @@ pub unsafe extern "C" fn ex_cubecl_kernel_run(
     };
 
     if let Some(buf) = C_BUFFERS.get_mut(&output) {
-        let mut data = buf.data.lock();
+        let mut data = buf.data();
         let copy_len = result.len().min(data.len());
         data[..copy_len].copy_from_slice(&result[..copy_len]);
     }
@@ -585,11 +586,7 @@ pub unsafe extern "C" fn ex_cubecl_texture_from_yuv(
     data.extend_from_slice(y_data);
     data.extend_from_slice(uv_data);
 
-    let texture = Buffer {
-        data: parking_lot::Mutex::new(data),
-        shape: vec![total],
-        dtype: crate::DType::U8,
-    };
+    let texture = Buffer::new_cpu(data, vec![total], crate::DType::U8);
 
     let handle = alloc_c_handle();
     C_TEXTURES.insert(handle, texture);
@@ -633,7 +630,7 @@ pub unsafe extern "C" fn ex_cubecl_apply_kernel(
     };
 
     let input_data = match C_TEXTURES.get(&input) {
-        Some(t) => t.data.lock().clone(),
+        Some(t) => t.data().clone(),
         None => return 0,
     };
 
@@ -667,11 +664,7 @@ pub unsafe extern "C" fn ex_cubecl_apply_kernel(
         _ => input_data.clone(),
     };
 
-    let output = Buffer {
-        data: parking_lot::Mutex::new(result),
-        shape: vec![input_data.len()],
-        dtype: crate::DType::U8,
-    };
+    let output = Buffer::new_cpu(result, vec![input_data.len()], crate::DType::U8);
 
     let handle = alloc_c_handle();
     C_TEXTURES.insert(handle, output);
@@ -806,11 +799,7 @@ mod media {
 
         use crate::Buffer;
         use crate::DType;
-        let buffer = Buffer {
-            data: parking_lot::Mutex::new(data),
-            shape: vec![frame_size],
-            dtype: DType::U8,
-        };
+        let buffer = Buffer::new_cpu(data, vec![frame_size], DType::U8);
         let resource = ResourceArc::<Buffer>::new(buffer);
 
         let frame_map = rustler::types::map::map_new(env);
@@ -837,11 +826,7 @@ mod media {
 
         use crate::Buffer;
         use crate::DType;
-        let buffer = Buffer {
-            data: parking_lot::Mutex::new(data),
-            shape: vec![sample_frames * channels],
-            dtype: DType::F32,
-        };
+        let buffer = Buffer::new_cpu(data, vec![sample_frames * channels], DType::F32);
         let resource = ResourceArc::<Buffer>::new(buffer);
 
         let samples_map = rustler::types::map::map_new(env);
@@ -926,7 +911,7 @@ pub unsafe extern "C" fn ex_cubecl_audio_mix(
         .map(|&h| {
             C_BUFFERS
                 .get(&h)
-                .map(|b| b.data.lock().clone())
+                .map(|b| b.data().clone())
                 .unwrap_or_default()
         })
         .collect();
@@ -944,19 +929,15 @@ pub unsafe extern "C" fn ex_cubecl_audio_mix(
         }
     }
 
-    let buffer = Buffer {
-        data: parking_lot::Mutex::new(out),
-        shape: vec![frames],
-        dtype: crate::DType::F32,
-    };
+    let buffer = Buffer::new_cpu(out, vec![frames], crate::DType::F32);
 
     let handle = alloc_c_handle();
     C_BUFFERS.insert(handle, buffer);
     handle
 }
 
-/// Placeholder: returns the runtime version.
+/// Returns the runtime version.
 #[no_mangle]
 pub extern "C" fn ex_cubecl_version() -> u32 {
-    0x0005_0000 // 0.5.0
+    0x0008_0000 // 0.8.0
 }

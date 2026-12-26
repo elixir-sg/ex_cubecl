@@ -97,7 +97,7 @@ defmodule ExCubecl.Filter do
           Enum.reduce_while(filters, {:ok, pipeline_id}, fn {kernel, params}, {:ok, pid} ->
             cmd =
               ExCubecl.Command.run_kernel(
-                Atom.to_string(kernel),
+                kernel_to_string(kernel),
                 [input.handle],
                 input.handle,
                 Map.new(params)

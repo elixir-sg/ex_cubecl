@@ -17,7 +17,11 @@ pub mod ffi;
 pub mod kernels;
 pub mod kernels_cpu;
 pub mod media;
+pub mod runtime;
 pub mod types;
+
+#[cfg(feature = "gpu")]
+pub mod gpu;
 
 pub use types::{
     alloc_id, join_finished_threads, Buffer, Command, CommandStatus, DType, FrameType, Pipeline,
@@ -76,14 +80,22 @@ mod atoms {
         pts,
         duration,
         frames,
+        runtime,
+        backend,
+        compiled_backends,
+        cpu,
+        wgpu,
+        cuda,
+        metal,
+        rocm,
     }
 }
 
 // ── Helpers ──────────────────────────────────────────────────
 
-fn decode_dtype(s: &str) -> NifResult<DType> {
+fn decode_dtype(s: &str) -> Result<DType, String> {
     DType::from_str(s.trim())
-        .ok_or_else(|| Error::RaiseTerm(Box::new(format!("unknown dtype: {}", s))))
+        .ok_or_else(|| format!("buffer_new: unknown dtype '{}': expected one of f32, f64, s32, s64, u32, u8", s))
 }
 
 fn decode_shape(term: Term) -> NifResult<Vec<usize>> {
@@ -143,12 +155,21 @@ fn validate_f32_buffers(
 
 #[rustler::nif]
 fn device_info(env: Env) -> NifResult<Term> {
+    let active = runtime::active_runtime();
+    let device_name = match active {
+        runtime::RuntimeKind::Cpu => "CubeCL CPU fallback (default)".to_string(),
+        _ => format!("CubeCL {} backend", active.as_str()),
+    };
+    let device_type = match active {
+        runtime::RuntimeKind::Cpu => "cpu",
+        _ => "gpu",
+    };
+
     let map = rustler::types::map::map_new(env);
-    let map = map.map_put(
-        atoms::device_name().encode(env),
-        "CubeCL GPU (CPU fallback — v0.7.0)".encode(env),
-    )?;
-    let map = map.map_put(atoms::device_type().encode(env), "gpu".encode(env))?;
+    let map = map.map_put(atoms::device_name().encode(env), device_name.encode(env))?;
+    let map = map.map_put(atoms::device_type().encode(env), device_type.encode(env))?;
+    let map = map.map_put(atoms::runtime().encode(env), active.as_str().encode(env))?;
+    let map = map.map_put(atoms::backend().encode(env), active.as_str().encode(env))?;
     let map = map.map_put(
         atoms::total_memory().encode(env),
         (16u64 * 1024 * 1024 * 1024).encode(env),
@@ -157,12 +178,44 @@ fn device_info(env: Env) -> NifResult<Term> {
         atoms::compute_units().encode(env),
         num_cpus::get().encode(env),
     )?;
-    Ok((atoms::ok(), map.encode(env)).encode(env))
+    Ok((atoms::ok(), map).encode(env))
 }
 
 #[rustler::nif]
 fn device_count(env: Env) -> NifResult<Term> {
-    Ok((atoms::ok(), 1u32).encode(env))
+    let count = match runtime::active_runtime() {
+        runtime::RuntimeKind::Cpu => 1u32,
+        _ => 1u32,
+    };
+    Ok((atoms::ok(), count).encode(env))
+}
+
+// ── NIF: Runtime selection ───────────────────────────────────
+
+#[rustler::nif]
+fn runtime_info(env: Env) -> NifResult<Term> {
+    let status = runtime::runtime_status();
+    let map = rustler::types::map::map_new(env);
+    let map = map.map_put(atoms::runtime().encode(env), status.active.as_str().encode(env))?;
+    let map = map.map_put(atoms::backend().encode(env), status.active.as_str().encode(env))?;
+
+    let mut compiled = Vec::new();
+    if status.cpu_compiled { compiled.push("cpu"); }
+    if status.wgpu_compiled { compiled.push("wgpu"); }
+    if status.cuda_compiled { compiled.push("cuda"); }
+    if status.metal_compiled { compiled.push("metal"); }
+    if status.rocm_compiled { compiled.push("rocm"); }
+    let map = map.map_put(atoms::compiled_backends().encode(env), compiled.encode(env))?;
+    Ok((atoms::ok(), map).encode(env))
+}
+
+#[rustler::nif]
+fn runtime_select<'a>(env: Env<'a>, name: Term) -> NifResult<Term<'a>> {
+    let name_str: String = name.decode()?;
+    match runtime::select_runtime(&name_str) {
+        Ok(selected) => Ok((atoms::ok(), selected.as_str()).encode(env)),
+        Err(msg) => Ok((atoms::error(), msg).encode(env)),
+    }
 }
 
 // ── NIF: Buffer management ───────────────────────────────────
@@ -172,7 +225,10 @@ fn buffer_new<'a>(env: Env<'a>, data: Term, shape: Term, dtype_str: Term) -> Nif
     let data_binary: rustler::Binary = data.decode()?;
     let shape_vec = decode_shape(shape)?;
     let dtype_string: String = dtype_str.decode()?;
-    let dtype = decode_dtype(&dtype_string)?;
+    let dtype = match decode_dtype(&dtype_string) {
+        Ok(d) => d,
+        Err(msg) => return Ok((atoms::error(), msg).encode(env)),
+    };
 
     let expected_bytes: usize = shape_vec.iter().product::<usize>() * dtype.size_in_bytes();
     let actual_bytes = data_binary.len();
@@ -188,37 +244,53 @@ fn buffer_new<'a>(env: Env<'a>, data: Term, shape: Term, dtype_str: Term) -> Nif
             .encode(env));
     }
 
-    let buffer = Buffer {
-        data: parking_lot::Mutex::new(data_binary.as_slice().to_vec()),
-        shape: shape_vec,
-        dtype,
-    };
+    let buffer = Buffer::new_cpu(data_binary.as_slice().to_vec(), shape_vec, dtype);
 
     let resource = ResourceArc::<Buffer>::new(buffer);
     Ok((atoms::ok(), resource).encode(env))
 }
 
+fn decode_buffer<'a>(term: Term<'a>) -> Result<ResourceArc<Buffer>, String> {
+    term.decode::<ResourceArc<Buffer>>().map_err(|_| "invalid buffer handle".to_string())
+}
+
 #[rustler::nif]
-fn buffer_read<'a>(env: Env<'a>, buffer: ResourceArc<Buffer>) -> NifResult<Term<'a>> {
+fn buffer_read<'a>(env: Env<'a>, buffer: Term<'a>) -> NifResult<Term<'a>> {
+    let buffer = match decode_buffer(buffer) {
+        Ok(b) => b,
+        Err(msg) => return Ok((atoms::error(), msg).encode(env)),
+    };
     let data = buffer.data();
-    let mut out = rustler::OwnedBinary::new(data.len())
-        .ok_or_else(|| Error::RaiseTerm(Box::new("buffer_read: allocation failed")))?;
-    out.as_mut_slice().copy_from_slice(&data);
-    Ok((atoms::ok(), out.release(env)).encode(env))
+    let mut binary = rustler::OwnedBinary::new(data.len())
+        .ok_or_else(|| Error::Term(Box::new("buffer_read: failed to allocate binary")))?;
+    binary.as_mut_slice().copy_from_slice(&data);
+    Ok((atoms::ok(), rustler::Binary::from_owned(binary, env)).encode(env))
 }
 
 #[rustler::nif]
-fn buffer_size(env: Env, buffer: ResourceArc<Buffer>) -> NifResult<Term> {
-    Ok((atoms::ok(), buffer.data().len()).encode(env))
+fn buffer_size<'a>(env: Env<'a>, buffer: Term<'a>) -> NifResult<Term<'a>> {
+    let buffer = match decode_buffer(buffer) {
+        Ok(b) => b,
+        Err(msg) => return Ok((atoms::error(), msg).encode(env)),
+    };
+    Ok((atoms::ok(), buffer.byte_size()).encode(env))
 }
 
 #[rustler::nif]
-fn buffer_shape(env: Env, buffer: ResourceArc<Buffer>) -> NifResult<Term> {
+fn buffer_shape<'a>(env: Env<'a>, buffer: Term<'a>) -> NifResult<Term<'a>> {
+    let buffer = match decode_buffer(buffer) {
+        Ok(b) => b,
+        Err(msg) => return Ok((atoms::error(), msg).encode(env)),
+    };
     Ok((atoms::ok(), buffer.shape.clone()).encode(env))
 }
 
 #[rustler::nif]
-fn buffer_dtype(env: Env, buffer: ResourceArc<Buffer>) -> NifResult<Term> {
+fn buffer_dtype<'a>(env: Env<'a>, buffer: Term<'a>) -> NifResult<Term<'a>> {
+    let buffer = match decode_buffer(buffer) {
+        Ok(b) => b,
+        Err(msg) => return Ok((atoms::error(), msg).encode(env)),
+    };
     Ok((atoms::ok(), buffer.dtype.as_str()).encode(env))
 }
 
@@ -227,6 +299,35 @@ fn buffer_dtype(env: Env, buffer: ResourceArc<Buffer>) -> NifResult<Term> {
 /// Execute a kernel by name with given inputs, output, and JSON params.
 /// Returns Ok(()) on success, or Err with a message on failure.
 fn execute_kernel(
+    name: &str,
+    inputs: &[ResourceArc<Buffer>],
+    output: &ResourceArc<Buffer>,
+    params_json: &serde_json::Value,
+) -> Result<(), String> {
+    if !AVAILABLE_KERNELS.contains(&name) {
+        return Err(format!("unknown kernel '{}'", name));
+    }
+
+    match runtime::active_runtime() {
+        runtime::RuntimeKind::Cpu => execute_kernel_cpu(name, inputs, output, params_json),
+        rt => {
+            #[cfg(feature = "gpu")]
+            {
+                return gpu::execute_kernel_gpu(rt, name, inputs, output, params_json);
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                let _ = (name, inputs, output, params_json);
+                Err(format!(
+                    "runtime '{}' is not available: backend not compiled/enabled in this build",
+                    rt.as_str()
+                ))
+            }
+        }
+    }
+}
+
+fn execute_kernel_cpu(
     name: &str,
     inputs: &[ResourceArc<Buffer>],
     output: &ResourceArc<Buffer>,
@@ -808,5 +909,14 @@ mod tests {
         let id2 = alloc_id(&counter);
         assert_eq!(id1, 1);
         assert_eq!(id2, 2);
+    }
+
+    #[test]
+    fn buffer_new_cpu_preserves_metadata() {
+        let b = Buffer::new_cpu(vec![0u8; 12], vec![3], DType::F32);
+        assert_eq!(b.shape, vec![3]);
+        assert_eq!(b.dtype, DType::F32);
+        assert_eq!(b.byte_size(), 12);
+        assert_eq!(b.runtime, crate::runtime::RuntimeKind::Cpu);
     }
 }

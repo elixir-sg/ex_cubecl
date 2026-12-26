@@ -16,13 +16,23 @@ defmodule ExCubecl do
   @moduledoc """
   ExCubecl — GPU compute runtime for Elixir.
 
-  Provides GPU buffer management, kernel execution, async command submission,
-  and pipeline orchestration via CubeCL (Rust NIFs).
+  Provides buffer management, kernel execution, async command submission,
+  and pipeline orchestration via Rust NIFs with a CubeCL 0.11.3 backend
+  integration path.
+
+  CPU fallback is the default runtime. GPU backends (`wgpu`, `cuda`, `metal`,
+  `rocm`) can be selected when compiled/enabled.
 
   ## Quick start
 
       # Check availability
       ExCubecl.available?()
+
+      # Inspect active runtime
+      {:ok, info} = ExCubecl.runtime_info()
+
+      # Select a backend (CPU is default)
+      {:ok, "cpu"} = ExCubecl.select_runtime(:cpu)
 
       # Create a buffer from a list
       {:ok, buf} = ExCubecl.buffer([1.0, 2.0, 3.0], [3], :f32)
@@ -34,9 +44,6 @@ defmodule ExCubecl do
 
       # Read back
       {:ok, binary} = ExCubecl.read(buf)
-
-      # Buffers are automatically freed when the Elixir term is garbage collected.
-      # No manual free is needed.
 
   ## Kernel execution
 
@@ -53,7 +60,7 @@ defmodule ExCubecl do
 
       {:ok, p} = ExCubecl.pipeline()
       :ok = ExCubecl.pipeline_add(p, "elementwise_add", [buf_a, buf_b], buf_out)
-      :ok = ExCubecl.pipeline_run(p)
+      {:ok, _cmd_ids} = ExCubecl.pipeline_run(p)
       :ok = ExCubecl.pipeline_free(p)
   """
 
@@ -72,9 +79,29 @@ defmodule ExCubecl do
   @spec device_info() :: {:ok, map()} | {:error, term()}
   def device_info, do: NIF.device_info()
 
-  @doc "Returns the number of available GPU devices."
+  @doc "Returns the number of available compute devices for the active runtime."
   @spec device_count() :: {:ok, non_neg_integer()} | {:error, term()}
   def device_count, do: NIF.device_count()
+
+  @doc """
+  Returns active runtime/backend information.
+
+  Includes the active runtime and the compiled backend list.
+  """
+  @spec runtime_info() :: {:ok, map()} | {:error, term()}
+  def runtime_info, do: NIF.runtime_info()
+
+  @doc """
+  Selects the active runtime/backend.
+
+  CPU fallback is the default. GPU backends (`wgpu`, `cuda`, `metal`, `rocm`)
+  must be compiled/enabled in the native build.
+
+  Returns `{:ok, runtime}` or `{:error, reason}`.
+  """
+  @spec select_runtime(atom() | String.t()) :: {:ok, String.t()} | {:error, term()}
+  def select_runtime(runtime) when is_atom(runtime), do: runtime |> Atom.to_string() |> select_runtime()
+  def select_runtime(runtime) when is_binary(runtime), do: NIF.runtime_select(runtime)
 
   # ── Buffers ─────────────────────────────────────────────────
 
@@ -101,14 +128,16 @@ defmodule ExCubecl do
   def buffer(data, shape, type \\ :f32)
 
   def buffer(data, shape, type) when is_list(data) and is_list(shape) do
-    dtype_str = dtype_to_string(type)
-    binary = list_to_binary(data, dtype_str)
-    NIF.buffer_new(binary, shape, dtype_str)
+    with {:ok, dtype_str} <- normalize_dtype(type),
+         binary <- list_to_binary(data, dtype_str) do
+      NIF.buffer_new(binary, shape, dtype_str)
+    end
   end
 
   def buffer(data, shape, type) when is_binary(data) and is_list(shape) do
-    dtype_str = dtype_to_string(type)
-    NIF.buffer_new(data, shape, dtype_str)
+    with {:ok, dtype_str} <- normalize_dtype(type) do
+      NIF.buffer_new(data, shape, dtype_str)
+    end
   end
 
   @doc """
@@ -118,11 +147,7 @@ defmodule ExCubecl do
   """
   @spec buffer!(list() | binary(), [non_neg_integer()], atom()) :: reference()
   def buffer!(data, shape, type \\ :f32) do
-    dtype_str = dtype_to_string(type)
-
-    binary = if is_list(data), do: list_to_binary(data, dtype_str), else: data
-
-    case NIF.buffer_new(binary, shape, dtype_str) do
+    case buffer(data, shape, type) do
       {:ok, buf} -> buf
       {:error, reason} -> raise "ExCubecl.buffer!/3 failed: #{inspect(reason)}"
     end
@@ -132,30 +157,30 @@ defmodule ExCubecl do
   Reads buffer data back from the GPU as a binary.
   """
   @spec read(reference()) :: {:ok, binary()} | {:error, term()}
-  def read(buf) when is_reference(buf), do: NIF.buffer_read(buf)
+  def read(buf), do: NIF.buffer_read(buf)
 
   @doc """
   Reads buffer data back, raising on error.
   """
   @spec read!(reference()) :: binary()
-  def read!(buf) when is_reference(buf) do
-    case NIF.buffer_read(buf) do
+  def read!(buf) do
+    case read(buf) do
       {:ok, data} -> data
-      {:error, reason} -> raise "ExCubecl.read!/1 failed: #{inspect(reason)}"
+      {:error, reason} -> raise ArgumentError, "ExCubecl.read!/1 failed: #{inspect(reason)}"
     end
   end
 
   @doc "Returns the byte size of a buffer."
   @spec size(reference()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def size(buf) when is_reference(buf), do: NIF.buffer_size(buf)
+  def size(buf), do: NIF.buffer_size(buf)
 
   @doc "Returns the shape of a buffer."
   @spec shape(reference()) :: {:ok, [non_neg_integer()]} | {:error, term()}
-  def shape(buf) when is_reference(buf), do: NIF.buffer_shape(buf)
+  def shape(buf), do: NIF.buffer_shape(buf)
 
   @doc "Returns the dtype string of a buffer (e.g. `\"f32\"`)."
   @spec dtype(reference()) :: {:ok, String.t()} | {:error, term()}
-  def dtype(buf) when is_reference(buf), do: NIF.buffer_dtype(buf)
+  def dtype(buf), do: NIF.buffer_dtype(buf)
 
   # ── Kernels ─────────────────────────────────────────────────
 
@@ -282,16 +307,9 @@ defmodule ExCubecl do
 
   # ── Private ─────────────────────────────────────────────────
 
-  defp dtype_to_string(:f32), do: "f32"
-  defp dtype_to_string(:f64), do: "f64"
-  defp dtype_to_string(:s32), do: "s32"
-  defp dtype_to_string(:s64), do: "s64"
-  defp dtype_to_string(:u32), do: "u32"
-  defp dtype_to_string(:u8), do: "u8"
-
-  defp dtype_to_string(other) do
-    raise ArgumentError, "unsupported dtype: #{inspect(other)}. Supported: #{inspect(@dtypes)}"
-  end
+  defp normalize_dtype(dtype) when dtype in [:f32, :f64, :s32, :s64, :u32, :u8], do: {:ok, Atom.to_string(dtype)}
+  defp normalize_dtype(dtype) when is_binary(dtype) and dtype in @dtypes, do: {:ok, dtype}
+  defp normalize_dtype(other), do: {:error, "unsupported dtype: #{inspect(other)}. Supported: #{inspect(@dtypes)}"}
 
   defp list_to_binary(data, "f32") do
     for x <- data, into: <<>>, do: <<x::float-32-native>>

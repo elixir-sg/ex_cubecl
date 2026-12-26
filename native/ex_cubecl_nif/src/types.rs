@@ -62,19 +62,38 @@ impl DType {
 // ── Buffer resource ───────────────────────────────────────────
 
 #[derive(Debug)]
+pub enum BufferStorage {
+    Cpu(parking_lot::Mutex<Vec<u8>>),
+}
+
+#[derive(Debug)]
 pub struct Buffer {
-    pub data: parking_lot::Mutex<Vec<u8>>,
+    pub storage: BufferStorage,
     pub shape: Vec<usize>,
     pub dtype: DType,
+    pub runtime: crate::runtime::RuntimeKind,
 }
 
 impl Buffer {
+    pub fn new_cpu(data: Vec<u8>, shape: Vec<usize>, dtype: DType) -> Self {
+        Self {
+            storage: BufferStorage::Cpu(parking_lot::Mutex::new(data)),
+            shape,
+            dtype,
+            runtime: crate::runtime::RuntimeKind::Cpu,
+        }
+    }
+
     pub fn byte_size(&self) -> usize {
-        self.data.lock().len()
+        match &self.storage {
+            BufferStorage::Cpu(data) => data.lock().len(),
+        }
     }
 
     pub fn data(&self) -> parking_lot::MutexGuard<'_, Vec<u8>> {
-        self.data.lock()
+        match &self.storage {
+            BufferStorage::Cpu(data) => data.lock(),
+        }
     }
 }
 

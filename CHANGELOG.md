@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.8.0] - 2026-05-08
+
+### Added
+- CubeCL `0.11.3` dependency wiring (feature-gated) for `wgpu`, `cuda`, `metal`, and `rocm` backends.
+- Runtime/backend selection API (`ExCubecl.runtime_info/0`, `ExCubecl.select_runtime/1`) with CPU fallback as default.
+- Runtime-aware device reporting (`device_info` includes active runtime/backend).
+
+### Changed
+- **BREAKING**: Default device/runtime reporting reflects CPU fallback (`device_type: "cpu"` when CPU runtime is active).
+- **BREAKING**: Invalid dtype now returns `{:error, reason}` (and `buffer!/3` raises `RuntimeError`).
+- Buffer handle validation returns `{:error, "invalid buffer handle"}` for invalid references.
+- Rust NIF buffer internals refactored to support runtime-tagged storage.
+- Version/docs alignment across mix/Cargo/README.
+
+
 ## [0.5.0] - 2026-06-10
 
 ### Added

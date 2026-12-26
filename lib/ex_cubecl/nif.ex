@@ -24,12 +24,16 @@ defmodule ExCubecl.NIF do
 
   @type result(t) :: {:ok, t} | {:error, term()}
 
-  # ── Device ──────────────────────────────────────────────
+  # ── Device / Runtime ───────────────────────────────────────
 
   @spec device_info() :: result(map())
   def device_info(), do: nif_error()
   @spec device_count() :: result(non_neg_integer())
   def device_count(), do: nif_error()
+  @spec runtime_info() :: result(map())
+  def runtime_info(), do: nif_error()
+  @spec runtime_select(String.t()) :: result(String.t())
+  def runtime_select(_name), do: nif_error()
 
   # ── Buffer lifecycle ────────────────────────────────────────
 

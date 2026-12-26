@@ -183,11 +183,7 @@ pub fn nif_media_read_video_frame<'a>(
 
     use crate::Buffer;
     use crate::DType;
-    let buffer = Buffer {
-        data: parking_lot::Mutex::new(data),
-        shape: vec![frame_size],
-        dtype: DType::U8,
-    };
+    let buffer = Buffer::new_cpu(data, vec![frame_size], DType::U8);
 
     let resource = ResourceArc::<Buffer>::new(buffer);
 
@@ -228,11 +224,7 @@ pub fn nif_media_read_audio_samples<'a>(
 
     use crate::Buffer;
     use crate::DType;
-    let buffer = Buffer {
-        data: parking_lot::Mutex::new(data),
-        shape: vec![sample_frames * channels],
-        dtype: DType::F32,
-    };
+    let buffer = Buffer::new_cpu(data, vec![sample_frames * channels], DType::F32);
 
     let resource = ResourceArc::<Buffer>::new(buffer);
 
