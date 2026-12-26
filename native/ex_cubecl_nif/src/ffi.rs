@@ -939,5 +939,5 @@ pub unsafe extern "C" fn ex_cubecl_audio_mix(
 /// Returns the runtime version.
 #[no_mangle]
 pub extern "C" fn ex_cubecl_version() -> u32 {
-    0x0008_0000 // 0.8.0
+    0x0009_0000 // 0.9.0
 }

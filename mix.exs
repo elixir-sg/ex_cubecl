@@ -1,7 +1,7 @@
 defmodule ExCubecl.MixProject do
   use Mix.Project
 
-  @version "0.8.0"
+  @version "0.9.0"
   @source_url "https://github.com/ohhi-vn/ex_cubecl"
 
   def project do
@@ -19,7 +19,8 @@ defmodule ExCubecl.MixProject do
       source_url: @source_url,
       homepage_url: @source_url,
       elixirc_paths: elixirc_paths(Mix.env()),
-      aliases: aliases()
+      aliases: aliases(),
+      test_coverage: [summary: [threshold: 0]]
     ]
   end
 

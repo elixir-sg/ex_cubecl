@@ -8,7 +8,7 @@ It provides GPU buffer management, kernel execution, async command submission, a
 
 ## Current implementation status
 
-> **Note:** The current release (v0.8.0) includes a compiled Rust NIF with CPU fallback kernel implementations and CubeCL 0.11.3 backend wiring. CPU is the default runtime; GPU backends (`wgpu`, `cuda`, `metal`, `rocm`) can be selected when compiled/enabled.
+> **Note:** The current release (v0.9.0) includes a compiled Rust NIF with CPU fallback kernel implementations and CubeCL 0.11.3 backend wiring. CPU is the default runtime; GPU backends (`wgpu`, `cuda`, `metal`, `rocm`) can be selected when compiled/enabled.
 
 - **NIF-backed kernels:** buffer operations, compute kernels, filters, audio/video operations, and pipelines execute via the compiled Rust NIF.
 - **Rust NIF-backed resource management:** buffers and other opaque resources are represented as Rustler resource references with automatic GC-based cleanup.
@@ -47,7 +47,7 @@ Add `ex_cubecl` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:ex_cubecl, "~> 0.8"}
+    {:ex_cubecl, "~> 0.9"}
   ]
 end
 ```
@@ -103,6 +103,15 @@ output = ExCubecl.buffer!([0.0, 0.0, 0.0], [3], :f32)
 | `:s64`| 64-bit signed integer  |
 | `:u32`| 32-bit unsigned integer|
 | `:u8` | 8-bit unsigned integer |
+
+## Testing
+
+```bash
+mix test
+mix test --cover
+```
+
+The default suite is CPU-only and does not require real GPU hardware.
 
 ## Mobile Integration (iOS / Android)
 

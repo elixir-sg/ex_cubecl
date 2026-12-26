@@ -57,6 +57,9 @@ impl RuntimeKind {
                 self.as_str()
             ));
         }
+        // Compiled backends may still be unavailable at runtime (missing device/driver).
+        // Probe hook: currently validated by backend-specific initialization at use time;
+        // selection returns clear errors from kernel/runtime operations when unavailable.
         Ok(self)
     }
 }

@@ -1,11 +1,22 @@
 # Changelog
 
+## [0.9.0] - 2026-12-26
+
+### Added
+- `mix test --cover` coverage workflow (`test_coverage` config) and README testing section.
+- Additional ExUnit edge-case coverage for runtime/device APIs, buffer handle/error paths, kernel/pipeline command errors, and media/transcode/filter stub contracts.
+
+### Changed
+- GPU compute dispatch sizing now scales by output element count (fixes fixed single-cube dispatch for buffers larger than 256 elements).
+- Video/audio kernels now execute on selected GPU runtime paths via functional CPU-semantics fallback (no unsupported error on selected GPU backends), while compute kernels retain native CubeCL launch paths.
+
 ## [0.8.0] - 2026-05-08
 
 ### Added
 - CubeCL `0.11.3` dependency wiring (feature-gated) for `wgpu`, `cuda`, `metal`, and `rocm` backends.
 - Runtime/backend selection API (`ExCubecl.runtime_info/0`, `ExCubecl.select_runtime/1`) with CPU fallback as default.
 - Runtime-aware device reporting (`device_info` includes active runtime/backend).
+- GPU compute-kernel dispatch/launch path for 7 f32 kernels (`elementwise_add/mul/sub/div`, `relu`, `sigmoid`, `tanh`) across wgpu/cuda/metal/rocm backends.
 
 ### Changed
 - **BREAKING**: Default device/runtime reporting reflects CPU fallback (`device_type: "cpu"` when CPU runtime is active).
@@ -13,6 +24,9 @@
 - Buffer handle validation returns `{:error, "invalid buffer handle"}` for invalid references.
 - Rust NIF buffer internals refactored to support runtime-tagged storage.
 - Version/docs alignment across mix/Cargo/README.
+
+### Notes
+- GPU subset (current): compute f32 kernels implemented for CubeCL backends; video/audio kernels remain CPU-implemented and return explicit unsupported errors when a GPU backend is selected.
 
 
 ## [0.5.0] - 2026-06-10

@@ -327,7 +327,7 @@ fn execute_kernel(
     }
 }
 
-fn execute_kernel_cpu(
+pub(crate) fn execute_kernel_cpu(
     name: &str,
     inputs: &[ResourceArc<Buffer>],
     output: &ResourceArc<Buffer>,

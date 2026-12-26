@@ -37,4 +37,26 @@ defmodule ExCubeclRuntimeTest do
       assert {:ok, "cpu"} = ExCubecl.select_runtime(:cpu)
     end
   end
+
+  test "runtime_info includes compiled_backends and device_info includes runtime fields" do
+    {:ok, info} = ExCubecl.runtime_info()
+    assert is_list(info.compiled_backends)
+    assert "cpu" in info.compiled_backends
+
+    {:ok, device} = ExCubecl.device_info()
+    assert device.runtime == "cpu"
+    assert device.backend == "cpu"
+    assert is_binary(device.device_name)
+    assert is_integer(device.total_memory)
+    assert is_integer(device.compute_units)
+  end
+
+  test "unknown runtime returns error" do
+    assert {:error, reason} = ExCubecl.select_runtime("bogus")
+    assert reason =~ "unknown runtime"
+  end
+
+  test "select_runtime accepts atom" do
+    assert {:ok, "cpu"} = ExCubecl.select_runtime(:cpu)
+  end
 end
